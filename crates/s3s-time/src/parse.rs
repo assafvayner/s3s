@@ -11,6 +11,12 @@ use jiff::fmt::temporal;
 use crate::ParseTimestampError;
 use crate::Timestamp;
 
+/// The abbreviated weekday names of the HTTP date forms.
+const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/// The full weekday names of the RFC 850 form.
+const FULL_WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
 /// The nanosecond scale of an epoch-seconds fraction with `index` digits.
 const FRACTION_SCALE: [i128; 10] = [
     1_000_000_000,
@@ -180,12 +186,103 @@ pub fn http_date(s: &str) -> Result<Timestamp, ParseTimestampError> {
     if !is_imf_fixdate(s) {
         return Err(ParseTimestampError::InvalidFormat);
     }
+    parse_rfc2822(s)
+}
 
+/// Parses the `Date` header that times a `SigV4` request without `x-amz-date`; see
+/// [`Timestamp::parse_sigv4_date`].
+///
+/// The RFC 1123 / RFC 2822 form goes to the RFC 2822 parser of the date library,
+/// except that the weekday is required and the year has four digits, as S3 refuses
+/// both. The library reads neither the RFC 850 nor the asctime form: their fields
+/// are handed to it in RFC 2822 order. An RFC 850 two-digit year is resolved by RFC
+/// 9110 §5.6.7 relative to `now`.
+pub fn sigv4_date(s: &str, now: jiff::Timestamp) -> Result<Timestamp, ParseTimestampError> {
+    let Some((weekday, rest)) = s.split_once(',') else {
+        return asctime(s);
+    };
+    let weekday = weekday.trim_ascii();
+    if is_weekday_name(weekday) {
+        let year = rest
+            .split_ascii_whitespace()
+            .nth(2)
+            .ok_or(ParseTimestampError::InvalidFormat)?;
+        if !is_digits(year, 4) {
+            return Err(ParseTimestampError::InvalidFormat);
+        }
+        parse_rfc2822(s)
+    } else if is_full_weekday_name(weekday) {
+        rfc850(rest, now)
+    } else {
+        Err(ParseTimestampError::InvalidFormat)
+    }
+}
+
+/// Reads `DD-Mmm-YY HH:MM:SS zone`, the part of an RFC 850 date after the weekday.
+fn rfc850(rest: &str, now: jiff::Timestamp) -> Result<Timestamp, ParseTimestampError> {
+    let (date, time_and_zone) = rest
+        .trim_ascii_start()
+        .split_once(|c: char| c.is_ascii_whitespace())
+        .ok_or(ParseTimestampError::InvalidFormat)?;
+    let mut parts = date.split('-');
+    let (Some(day), Some(month), Some(year), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return Err(ParseTimestampError::InvalidFormat);
+    };
+    if !is_digits(year, 2) {
+        return Err(ParseTimestampError::InvalidFormat);
+    }
+    let year: i16 = year.parse().map_err(|_| ParseTimestampError::InvalidFormat)?;
+    let year = rfc850_year(year, jiff::tz::TimeZone::UTC.to_datetime(now).year());
+    parse_rfc2822(&format!("{day} {month} {year:04} {time_and_zone}"))
+}
+
+/// Resolves a two-digit year by RFC 9110 §5.6.7: the year with these last two digits
+/// that is at most 50 years after `now_year` and the latest such year.
+fn rfc850_year(two_digits: i16, now_year: i16) -> i16 {
+    let year = now_year - now_year.rem_euclid(100) + two_digits;
+    if year > now_year + 50 {
+        year - 100
+    } else if year + 100 <= now_year + 50 {
+        year + 100
+    } else {
+        year
+    }
+}
+
+/// Reads `Www Mmm D HH:MM:SS YYYY`, an asctime date, as UTC.
+fn asctime(s: &str) -> Result<Timestamp, ParseTimestampError> {
+    let mut fields = s.split_ascii_whitespace();
+    let (Some(weekday), Some(month), Some(day), Some(time), Some(year), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return Err(ParseTimestampError::InvalidFormat);
+    };
+    if !is_weekday_name(weekday) || !is_digits(year, 4) {
+        return Err(ParseTimestampError::InvalidFormat);
+    }
+    parse_rfc2822(&format!("{day} {month} {year} {time} GMT"))
+}
+
+/// Parses with the RFC 2822 parser of the date library, without checking the
+/// weekday against the date.
+fn parse_rfc2822(s: &str) -> Result<Timestamp, ParseTimestampError> {
     rfc2822::DateTimeParser::new()
         .relaxed_weekday(true)
         .parse_timestamp(s)
         .map(Timestamp::from_inner)
         .map_err(|err| classify(&err))
+}
+
+fn is_weekday_name(s: &str) -> bool {
+    WEEKDAYS.iter().any(|name| name.eq_ignore_ascii_case(s))
+}
+
+fn is_full_weekday_name(s: &str) -> bool {
+    FULL_WEEKDAYS.iter().any(|name| name.eq_ignore_ascii_case(s))
+}
+
+fn is_digits(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Checks the input against the IMF-fixdate grammar of the format description.
@@ -197,7 +294,6 @@ pub fn http_date(s: &str) -> Result<Timestamp, ParseTimestampError> {
 /// "GMT"`, so the input is checked before it reaches the library. The instant does
 /// not depend on the weekday, so the name is only checked for spelling.
 fn is_imf_fixdate(s: &str) -> bool {
-    const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -296,5 +392,22 @@ fn classify(err: &jiff::Error) -> ParseTimestampError {
         ParseTimestampError::OutOfRange
     } else {
         ParseTimestampError::InvalidFormat
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc850_year_follows_the_fifty_year_rule() {
+        assert_eq!(rfc850_year(26, 2026), 2026);
+        assert_eq!(rfc850_year(76, 2026), 2076);
+        assert_eq!(rfc850_year(77, 2026), 1977);
+        assert_eq!(rfc850_year(99, 2026), 1999);
+        assert_eq!(rfc850_year(0, 2026), 2000);
+        assert_eq!(rfc850_year(1, 2099), 2101);
+        assert_eq!(rfc850_year(49, 2099), 2149);
+        assert_eq!(rfc850_year(50, 2099), 2050);
     }
 }

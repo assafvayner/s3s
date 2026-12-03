@@ -22,6 +22,12 @@
 //!   `1718434800.123`. A fraction is always positive, so half a second before
 //!   the epoch is `-1.5`.
 //!
+//! [`Timestamp::parse_sigv4_date`] is a separate, lenient reader for the HTTP
+//! `Date` header that times an AWS Signature Version 4 request without
+//! `x-amz-date`. It accepts the RFC 1123 / RFC 2822, RFC 850 and asctime forms that
+//! S3 accepts there, takes the current time as an argument, and is not one of the
+//! wire formats above.
+//!
 //! [`Timestamp`] carries a UTC instant with nanosecond precision, and
 //! [`TimestampFormat`] selects one of the three representations; the variant
 //! names are the format names. The accepted input and the emitted bytes of each

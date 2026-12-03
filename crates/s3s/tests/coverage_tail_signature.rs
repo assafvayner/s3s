@@ -274,8 +274,9 @@ async fn sig_v4_header_auth_without_a_date_is_rejected() {
         .expect("valid request");
 
     let (status, body) = send(&service, req).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.contains("missing header: x-amz-date"), "{body}");
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("<Code>AccessDenied</Code>"), "{body}");
+    assert!(body.contains("AWS authentication requires a valid Date or x-amz-date header"), "{body}");
 }
 
 #[tokio::test]
@@ -298,8 +299,9 @@ async fn sig_v4_header_auth_with_an_invalid_date_is_rejected() {
         .expect("valid request");
 
     let (status, body) = send(&service, req).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.contains("invalid header: x-amz-date"), "{body}");
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("<Code>AccessDenied</Code>"), "{body}");
+    assert!(body.contains("AWS authentication requires a valid Date or x-amz-date header"), "{body}");
 }
 
 #[tokio::test]

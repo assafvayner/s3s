@@ -73,6 +73,10 @@ const SEEDS: &[(&str, u8, Expect)] = &[
     ("13_epoch_shortest_negative", 0x02, Expect::Parses),
     ("14_epoch_fraction_too_long", 0x02, Expect::Fails(ParseTimestampError::FractionTooLong)),
     ("15_epoch_trailing_zeros", 0x02, Expect::Parses),
+    // parse_sigv4_date reads every input; these forms are not http-date.
+    ("16_sigv4date_rfc850", 0x01, Expect::Fails(ParseTimestampError::InvalidFormat)),
+    ("17_sigv4date_asctime", 0x01, Expect::Fails(ParseTimestampError::InvalidFormat)),
+    ("18_sigv4date_offset", 0x01, Expect::Fails(ParseTimestampError::InvalidFormat)),
 ];
 
 fn main() -> ExitCode {

@@ -146,6 +146,9 @@ fn http_date_rejects_the_spellings_the_library_would_accept() {
         "sun, 06 Nov 1994 08:49:37 GMT",
         "Sun, 06 nov 1994 08:49:37 GMT",
         "Sun, 06 Nov 1994 08:49:37 gmt",
+        "Sun, 06 Nov 1994 08:49:37 UTC",
+        "Sun, 06 Nov 1994 08:49:37 -0000",
+        "Sun, 06 Nov 1994 08:49:37 +0000",
         "Sun, 6 Nov 1994 08:49:37 GMT",
         "Sun,  06 Nov 1994 08:49:37 GMT",
         "Sun, 06 Nov 94 08:49:37 GMT",
@@ -173,5 +176,78 @@ fn http_date_rejects_the_obsolete_forms() {
     ];
     for text in cases {
         assert_eq!(error_name(text, TimestampFormat::HttpDate), "InvalidFormat", "{text:?}");
+    }
+}
+
+/// The time of the S3 probes, 2026-12-03T02:17:37Z.
+fn probe_time() -> Timestamp {
+    Timestamp::from_unix_seconds(1_796_264_257).unwrap()
+}
+
+/// The forms S3 accepted for the `SigV4` `Date` header in probes on 2026-12-03,
+/// with the instant each one stands for.
+#[test]
+fn sigv4_date_accepts_what_s3_accepts() {
+    let cases = [
+        ("Thu, 03 Dec 2026 02:17:37 GMT", 1_796_264_257),
+        ("Thu, 03 Dec 2026 02:17:37 -0000", 1_796_264_257),
+        ("Thu, 03 Dec 2026 02:17:37 +0000", 1_796_264_257),
+        // The weekday is checked for spelling, not against the date.
+        ("Fri, 03 Dec 2026 02:17:37 GMT", 1_796_264_257),
+        ("thu, 03 Dec 2026 02:17:37 GMT", 1_796_264_257),
+        ("Thu, 03 dec 2026 02:17:37 GMT", 1_796_264_257),
+        ("Thu, 3 Dec 2026 02:17:49 GMT", 1_796_264_269),
+        ("Thu, 03 Dec 2026 02:17:37 UTC", 1_796_264_257),
+        // Zones and offsets move the instant.
+        ("Thu, 03 Dec 2026 02:17:37 EST", 1_796_282_257),
+        ("Thu, 03 Dec 2026 02:17:37 -0500", 1_796_282_257),
+        ("Thu, 03 Dec 2026 02:17:37 +0100", 1_796_260_657),
+        ("Thursday, 03-Dec-26 02:17:37 GMT", 1_796_264_257),
+        ("Thu Dec  3 02:17:58 2026", 1_796_264_278),
+    ];
+    for (text, expected) in cases {
+        let timestamp = Timestamp::parse_sigv4_date(text, &probe_time()).unwrap_or_else(|error| panic!("{text:?}: {error}"));
+        assert_eq!((timestamp.unix_seconds(), timestamp.subsec_nanos()), (expected, 0), "{text}");
+    }
+}
+
+/// The forms S3 refused with `AccessDenied` in the same probes.
+#[test]
+fn sigv4_date_refuses_what_s3_refuses() {
+    let cases = [
+        // Misspelled weekday.
+        "Thx, 03 Dec 2026 02:17:37 GMT",
+        // No weekday.
+        "03 Dec 2026 02:17:37 GMT",
+        // Two-digit year in the RFC 1123 form.
+        "Thu, 03 Dec 26 02:17:49 GMT",
+    ];
+    for text in cases {
+        assert!(
+            matches!(Timestamp::parse_sigv4_date(text, &probe_time()), Err(ParseTimestampError::InvalidFormat)),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn sigv4_date_refuses_malformed_input() {
+    let cases = [
+        "",
+        "20261203T021737Z",
+        "Thu, 03 Dec 126 02:17:49 GMT",
+        "Thu, 03 Dek 2026 02:17:37 GMT",
+        "Thu, 03 Dec 2026 02-17-37 GMT",
+        "Thu, 03 Dec 2026",
+        "Thursday, 03-Dec-2026 02:17:37 GMT",
+        "Thursday, 03 Dec 26 02:17:37 GMT",
+        "Thurs, 03-Dec-26 02:17:37 GMT",
+        "Thu Dec  3 02:17:58 26",
+        "Thu Dec  3 02:17:58",
+        "Thx Dec  3 02:17:58 2026",
+        "Thu Dec  3 02:17:58 2026 GMT",
+    ];
+    for text in cases {
+        assert!(Timestamp::parse_sigv4_date(text, &probe_time()).is_err(), "{text:?}");
     }
 }

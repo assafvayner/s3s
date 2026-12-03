@@ -204,14 +204,32 @@ pub(super) fn reject_unsigned_host(config: &S3Config, signed_names: &[&str]) -> 
     Err(unsigned_headers_error())
 }
 
-fn extract_amz_date(hs: &HeaderMap) -> S3Result<Option<AmzDate>> {
-    let Some(val) = http::get_unique_header_str(hs, crate::header::X_AMZ_DATE.as_str()) else {
-        return Ok(None);
+/// Returns the `SigV4` header-auth request time.
+///
+/// As on S3: any `x-amz-date` times the request; without it, the `Date` value times
+/// it and is the timestamp line of the string to sign, whether or not `Date` is in
+/// `SignedHeaders`. A repeated header counts by its first value.
+pub(super) fn extract_sig_v4_header_auth_date(hs: &HeaderMap, now: jiff::Timestamp) -> S3Result<AmzDate> {
+    let invalid = || s3_error!(AccessDenied, "AWS authentication requires a valid Date or x-amz-date header");
+    let first_str = |name: &str| {
+        hs.get(name)
+            .map(|v| http::header_value_to_str(v).ok_or_else(invalid))
+            .transpose()
     };
-    match AmzDate::parse(val) {
-        Ok(x) => Ok(Some(x)),
-        Err(e) => Err(invalid_request!(e, "invalid header: x-amz-date")),
+
+    let amz_date = if let Some(val) = first_str(crate::header::X_AMZ_DATE.as_str())? {
+        AmzDate::parse(val).map_err(|_| invalid())?
+    } else {
+        let val = first_str("date")?.ok_or_else(invalid)?;
+        let now = s3s_time::Timestamp::from_unix_seconds(now.as_second()).map_err(|_| invalid())?;
+        let time = s3s_time::Timestamp::parse_sigv4_date(val, &now).map_err(|_| invalid())?;
+        let time = jiff::Timestamp::from_second(time.unix_seconds()).map_err(|_| invalid())?;
+        AmzDate::from_timestamp_line(val, time).map_err(|_| invalid())?
+    };
+    if amz_date.to_time().is_none() {
+        return Err(invalid());
     }
+    Ok(amz_date)
 }
 
 pub(super) fn collect_signed_headers<'a>(
@@ -998,15 +1016,16 @@ impl<'a> SignatureContext<'a> {
         let auth = require_auth(self.auth)?;
 
         // Reject stale requests before doing I/O work (secret key lookup).
-        let amz_date = extract_amz_date(self.hs)?.ok_or_else(|| invalid_request!("missing header: x-amz-date"))?;
+        let now = jiff::Timestamp::now();
+        let amz_date = extract_sig_v4_header_auth_date(self.hs, now)?;
 
-        // Per AWS SigV4 spec, the credential scope date must match the x-amz-date date.
+        // Per AWS SigV4 spec, the credential scope date must match the request date.
         if authorization.credential.date != amz_date.fmt_date().as_str() {
-            return Err(s3_error!(SignatureDoesNotMatch, "credential scope date does not match x-amz-date"));
+            return Err(s3_error!(SignatureDoesNotMatch, "credential scope date does not match the request date"));
         }
 
         validate_sig_v4_region(region, &config, SigV4Mechanism::HeaderAuth)?;
-        validate_sig_v4_clock_skew(&amz_date, jiff::Timestamp::now(), &config)?;
+        validate_sig_v4_clock_skew(&amz_date, now, &config)?;
 
         let amz_content_sha256 = extract_amz_content_sha256(self.hs)?;
 
