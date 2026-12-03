@@ -86,6 +86,30 @@ impl Timestamp {
         }
     }
 
+    /// Parses the HTTP `Date` header that times an AWS Signature Version 4 request
+    /// without `x-amz-date`, as leniently as S3 does.
+    ///
+    /// Unlike [`TimestampFormat::HttpDate`], which reads IMF-fixdate only, this
+    /// accepts the RFC 1123 / RFC 2822 form (case-insensitive names, a one- or
+    /// two-digit day, a four-digit year, a numeric offset or a zone name such as
+    /// `GMT`, `UTC` or `EST`, applied to the instant), the RFC 850 form
+    /// (`Thursday, 03-Dec-26 02:17:37 GMT`) and the asctime form
+    /// (`Thu Dec  3 02:17:58 2026`, read as UTC). The weekday is required and
+    /// checked for spelling, not against the date.
+    ///
+    /// `now` is the current time. It only resolves the two-digit year of the RFC
+    /// 850 form, by the rule of RFC 9110 §5.6.7: the latest year with those digits
+    /// that is at most 50 years after `now`. The function reads no clock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseTimestampError::InvalidFormat`] when the input is in none of
+    /// the three forms and [`ParseTimestampError::OutOfRange`] when a field is
+    /// outside its range.
+    pub fn parse_sigv4_date(s: &str, now: &Timestamp) -> Result<Self, ParseTimestampError> {
+        parse::sigv4_date(s, now.0)
+    }
+
     /// Writes the timestamp in the given format to `w`.
     ///
     /// # Errors

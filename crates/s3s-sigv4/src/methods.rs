@@ -308,6 +308,8 @@ pub fn create_canonical_request_with_raw_uri_path<'a>(
 }
 
 /// create string to sign
+///
+/// The timestamp line is written by [`AmzDate::write_timestamp_line`].
 #[must_use]
 pub fn create_string_to_sign(canonical_request: &str, amz_date: &AmzDate, region: &str, service: &str) -> String {
     let mut ans = String::with_capacity(256);
@@ -319,7 +321,7 @@ pub fn create_string_to_sign(canonical_request: &str, amz_date: &AmzDate, region
 
     {
         // <RequestDateTime>\n
-        ans.push_str(&amz_date.fmt_iso8601());
+        let _ = amz_date.write_timestamp_line(&mut ans);
         ans.push('\n');
     }
 
@@ -354,7 +356,7 @@ pub fn create_string_to_sign(canonical_request: &str, amz_date: &AmzDate, region
 /// <hash(current-chunk-data)>
 /// ```
 ///
-/// `<timestamp>` is the ISO 8601 form of `amz_date`, `<hash("")>` is
+/// `<timestamp>` is written by [`AmzDate::write_timestamp_line`], `<hash("")>` is
 /// `EMPTY_STRING_SHA256_HASH`, and `chunk_digest_hex` is the lowercase hexadecimal
 /// SHA-256 digest of the chunk data.
 ///
@@ -377,7 +379,7 @@ pub fn write_chunk_string_to_sign(
     }
     {
         // <timestamp>
-        w.write_str(&amz_date.fmt_iso8601())?;
+        amz_date.write_timestamp_line(w)?;
         w.write_char('\n')?;
     }
     {
@@ -441,7 +443,7 @@ pub fn create_chunk_string_to_sign(
 /// <hash(trailing-headers)>
 /// ```
 ///
-/// `<timestamp>` is the ISO 8601 form of `amz_date` and `canonical_trailers` are the
+/// `<timestamp>` is written by [`AmzDate::write_timestamp_line`] and `canonical_trailers` are the
 /// canonicalized trailing headers whose SHA-256 digest is the final line.
 ///
 /// Reference: <https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-streaming-trailers.html>
@@ -463,7 +465,7 @@ pub fn write_trailer_string_to_sign(
     }
     {
         // <timestamp>
-        w.write_str(&amz_date.fmt_iso8601())?;
+        amz_date.write_timestamp_line(w)?;
         w.write_char('\n')?;
     }
     {
@@ -716,6 +718,25 @@ mod tests {
 
     fn header_auth_signature(string_to_sign: &str, amz_date: &AmzDate, region: &str, service: &str) -> String {
         calculate_signature(string_to_sign, SECRET_KEY, amz_date, region, service)
+    }
+
+    #[test]
+    fn http_date_is_the_timestamp_line_of_every_string_to_sign() {
+        let header = "Thu, 03 Dec 2026 01:25:45 GMT";
+        let time = jiff::Timestamp::from_second(1_796_261_145).unwrap();
+        let amz_date = AmzDate::from_timestamp_line(header, time).unwrap();
+        let prev_signature = "4f232c4386841ef735655705268965c44a0e4690baa4adea153f7db9fa80a0a9";
+        let empty: &[&[u8]] = &[];
+
+        for string_to_sign in [
+            create_string_to_sign("", &amz_date, "us-east-1", "s3"),
+            create_chunk_string_to_sign(&amz_date, "us-east-1", "s3", prev_signature, empty),
+            create_trailer_string_to_sign(&amz_date, "us-east-1", "s3", prev_signature, b""),
+        ] {
+            let lines: Vec<&str> = string_to_sign.split('\n').collect();
+            assert_eq!(lines[1], header);
+            assert_eq!(lines[2], "20261203/us-east-1/s3/aws4_request");
+        }
     }
 
     #[test]

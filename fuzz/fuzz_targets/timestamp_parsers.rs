@@ -26,6 +26,12 @@
 //!   the value is a whole second (sub-second digits are dropped).
 //! - D: formatting is idempotent - writing the same value twice yields the
 //!   same bytes.
+//!
+//! Every input is also given to [`Timestamp::parse_sigv4_date`], the lenient
+//! reader of the `SigV4` `Date` header, whatever the selector:
+//! - E: it must not panic.
+//! - F: a whole-second value it reads, written as `http-date`, reads back to the
+//!   same value.
 
 use libfuzzer_sys::fuzz_target;
 use s3s_time::FormatTimestampError;
@@ -94,8 +100,31 @@ fn check(selector: u8, input: &str) {
     assert_eq!(reparsed, value, "{name}: parse(format(x)) != x for {input:?}");
 }
 
+/// The current time given to the `SigV4` `Date` reader: 2026-12-03T02:17:37Z.
+const SIGV4_NOW_SECONDS: i64 = 1_796_264_257;
+
+fn check_sigv4_date(input: &str) {
+    let now = Timestamp::from_unix_seconds(SIGV4_NOW_SECONDS).expect("valid time");
+
+    // Oracle E.
+    let Ok(value) = Timestamp::parse_sigv4_date(input, &now) else {
+        return;
+    };
+
+    // Oracle F.
+    let mut buf = Vec::new();
+    if value.format(TimestampFormat::HttpDate, &mut buf).is_err() {
+        return;
+    }
+    let text = std::str::from_utf8(&buf).expect("formatted output must be ASCII");
+    let reparsed =
+        Timestamp::parse_sigv4_date(text, &now).unwrap_or_else(|err| panic!("sigv4-date: re-reading {text:?} failed: {err}"));
+    assert_eq!(reparsed, value, "sigv4-date: read(http-date(x)) != x for {input:?}");
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((&selector, payload)) = data.split_first() else { return };
     let input = String::from_utf8_lossy(payload);
     check(selector, &input);
+    check_sigv4_date(&input);
 });
